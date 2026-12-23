@@ -1,0 +1,12 @@
+name: Bauen
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  bauen:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmd /c Quelle\Bauen.bat
+      - run: if (-not (Test-Path Autokorrektur.exe)) { exit 1 }
+        shell: pwsh

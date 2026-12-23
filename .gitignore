@@ -1,0 +1,9 @@
+*.exe
+*.onnx
+sp.model
+node_modules/
+/LanguageTool/
+/Java/
+/Meine Wörter.txt
+/Ausnahmen.txt
+/Abgeschaltete Regeln.txt

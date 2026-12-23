@@ -1,0 +1,5 @@
+﻿# Diese Wörter lässt die Autokorrektur in Ruhe, eins pro Zeile.
+Claude
+Notion
+Discord
+WhatsApp
