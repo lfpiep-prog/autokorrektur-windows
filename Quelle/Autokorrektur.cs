@@ -428,20 +428,22 @@ class App : Form
         msProc = (n, w, l) => { int m = (int)w; if (n >= 0 && (m == 0x201 || m == 0x204 || m == 0x207)) clicks++; return Native.CallNextHookEx(IntPtr.Zero, n, w, l); };
         Native.SetWindowsHookEx(14, msProc, Native.GetModuleHandle(null), 0); Application.Run();
     }
+    // Infofeld: gleiche Taste wie das App-Symbol, ohne Linie, weil sie so klein nicht lesbar ist
     static Icon MakeIcon(Color c)
     {
-        using (var b = new Bitmap(32, 32)) using (var g = Graphics.FromImage(b))
+        using (var b = new Bitmap(32, 32)) using (var g = Graphics.FromImage(b)) using (var p = new System.Drawing.Drawing2D.GraphicsPath()) using (var t = new System.Drawing.Drawing2D.GraphicsPath()) using (var br = new SolidBrush(c)) using (var ff = new FontFamily("Segoe UI"))
         {
-            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias; g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;
-            using (var br = new SolidBrush(c)) g.FillEllipse(br, 1, 1, 30, 30);
-            using (var f = new Font("Segoe UI", 15, FontStyle.Bold, GraphicsUnit.Pixel)) { var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center }; g.DrawString("Ab", f, Brushes.White, new RectangleF(0, 0, 32, 32), sf); }
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            p.AddArc(0, 0, 13, 13, 180, 90); p.AddArc(18, 0, 13, 13, 270, 90); p.AddArc(18, 18, 13, 13, 0, 90); p.AddArc(0, 18, 13, 13, 90, 90); p.CloseFigure(); g.FillPath(br, p);
+            t.AddString("Ab", ff, (int)FontStyle.Bold, 32, new PointF(0, 0), StringFormat.GenericTypographic); var q = t.GetBounds(); float k = Math.Min(26f / q.Width, 21f / q.Height);
+            using (var m = new System.Drawing.Drawing2D.Matrix()) { m.Translate(15.5f, 15.5f); m.Scale(k, k); m.Translate(-q.X - q.Width / 2, -q.Y - q.Height / 2); t.Transform(m); } g.FillPath(Brushes.White, t);
             return Icon.FromHandle(b.GetHicon());
         }
     }
     void ShowState()
     {
         miOn.Checked = enabled; bool on = enabled && eng.Ready;
-        tray.Icon = MakeIcon(on ? Color.SeaGreen : Color.Gray); tray.Text = !eng.Ready ? "Autokorrektur startet …" : enabled ? "Autokorrektur aktiv" : "Autokorrektur pausiert";
+        tray.Icon = MakeIcon(on ? Color.FromArgb(4, 112, 80) : Color.Gray); tray.Text = !eng.Ready ? "Autokorrektur startet …" : enabled ? "Autokorrektur aktiv" : "Autokorrektur pausiert";
     }
     void Toggle() { enabled = !enabled; Reset(false); ShowState(); }
     void Quit() { tray.Visible = false; eng.Stop(); Native.UnhookWindowsHookEx(kbHook); Application.Exit(); }
