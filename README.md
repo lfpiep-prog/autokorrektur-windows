@@ -16,10 +16,11 @@ Beispiel für Enter: `kannst du mir die datei schicken ich brauche sie bis morge
 
 Das Programm liest über einen Tastatur-Hook mit, was du tippst. Anders geht eine systemweite Autokorrektur nicht. Deshalb ganz offen:
 
-- Der Text des aktuellen Absatzes liegt nur im Arbeitsspeicher. Es gibt kein Protokoll.
+- Der Text des aktuellen Absatzes liegt nur im Arbeitsspeicher. Nach einem Klick oder Pfeiltasten liest das Programm die aktuelle Zeile aus dem Eingabefeld, um deinen Text davor wiederzufinden.
 - Geprüft wird über zwei Dienste, die nur auf `127.0.0.1` lauschen. Nach der Einrichtung baut das Programm selbst keine Verbindung ins Internet auf.
 - Auf die Festplatte kommen nur deine Listen: `Meine Wörter.txt`, `Ausnahmen.txt` und `Abgeschaltete Regeln.txt`. Nimmst du eine Korrektur zurück, landet das betroffene Wort oder die Textstelle dort.
-- Passwortfelder werden erkannt und ausgelassen, soweit das Programm sie als solche meldet.
+- Ab Werk gibt es kein Protokoll. Nur wenn du im Programmordner eine Datei `Diagnose an.txt` anlegst und neu startest, entsteht `Diagnose.txt`. Darin stehen Uhrzeiten, Programmnamen, Textlängen und Abläufe, aber kein getippter Text.
+- Passwort- und andere Geheimfelder (etwa PIN, TAN oder API-Key) werden am Feldtyp oder am Feldnamen erkannt und ausgelassen. Meldet ein Programm beides nicht, klappt das nicht.
 
 Virenscanner können bei Programmen mit Tastatur-Hook anschlagen. Der Code steckt in einer Datei: [Quelle/Autokorrektur.cs](Quelle/Autokorrektur.cs).
 
@@ -51,7 +52,7 @@ Terminals, Code-Editoren, Passwortmanager und Spiele sind ab Werk ausgenommen.
 ## Bekannte Grenzen
 
 - Junges Projekt: bisher auf einem Laptop getestet, automatisch nur in einem Edge-Eingabefeld und einem einfachen Windows-Textfeld.
-- Nach einem Mausklick oder Pfeiltasten kennt das Programm nur, was danach getippt wurde.
+- Nach einem Mausklick oder Pfeiltasten wird der Text davor nur wieder aufgenommen, wenn du ihn selbst getippt hast und das Programm ihn lesbar macht. Steht der Cursor bei Enter mitten im Text, wird nur in bekannten Chat-Programmen der ganze Absatz korrigiert.
 - Das Satzzeichen-Modell wurde mit Nachrichtentexten trainiert und trennt Umgangssprache manchmal falsch.
 - LanguageTool übersieht Fehler wie „ein schönes Tag“.
 - Programme, die als Administrator laufen, werden nicht korrigiert.

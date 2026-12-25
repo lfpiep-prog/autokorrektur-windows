@@ -38,6 +38,7 @@ static class Native
     [DllImport("user32.dll")] public static extern IntPtr GetKeyboardLayout(uint tid);
     [DllImport("user32.dll")] public static extern int ToUnicodeEx(uint vk, uint scan, byte[] st, [Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder sb, int n, uint flags, IntPtr hkl);
     [DllImport("user32.dll")] public static extern short GetKeyState(int vk);
+    [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vk);
     [DllImport("user32.dll")] public static extern bool GetGUIThreadInfo(uint tid, ref GUITHREADINFO g);
     [DllImport("shell32.dll")] public static extern int SHQueryUserNotificationState(out int s);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr OpenProcess(uint a, bool i, uint pid);
@@ -55,7 +56,17 @@ static class Native
     {
         var i = new INPUT(); i.type = 1; i.u.ki.vk = vk; i.u.ki.scan = scan; i.u.ki.flags = flags; i.u.ki.extra = extra; return i;
     }
-    public static void Send(List<INPUT> l) { if (l.Count > 0) SendInput((uint)l.Count, l.ToArray(), Marshal.SizeOf(typeof(INPUT))); }
+    // Windows nimmt manchmal nur einen Teil an: den Rest nachreichen, sonst fehlt das Satzende. Ergebnis: nicht angenommene Tasten
+    public static int Send(List<INPUT> l)
+    {
+        int pos = 0, leer = 0;
+        while (pos < l.Count && leer < 50)
+        {
+            var teil = l.GetRange(pos, l.Count - pos).ToArray(); int n = (int)SendInput((uint)teil.Length, teil, Marshal.SizeOf(typeof(INPUT)));
+            pos += n; if (n == 0) leer++; else leer = 0; if (pos < l.Count) Thread.Sleep(10);
+        }
+        return l.Count - pos;
+    }
 }
 
 class Match { public int Off, Len; public string Rule, Cat, Type; public List<string> Rep = new List<string>(); }
@@ -237,7 +248,7 @@ class Engine
         if (w == "i") return main == "en-US" ? "I" : null;
         var a = WordErr(main, w, timeout); if (a == null) return null;
         var b = WordErr(other, w, timeout);
-        string best = null; double bc = 99, second = 99; bool cap = char.IsUpper(w[0]);
+        string best = null; double bc = 99, second = 99; var haeufig = new Dictionary<string, double>(); bool cap = char.IsUpper(w[0]);
         foreach (var src in new[] { a, b })
         {
             if (src == null) continue;
@@ -245,12 +256,14 @@ class Engine
             {
                 var r = src.Rep[i]; if (r == "" || r.EndsWith("-") || (r.Contains("-") && !w.Contains("-"))) continue;
                 double c = Cost(w, r) + i * 0.07 + (src == b ? 0.45 : 0) + (r.Contains(" ") ? 0.5 : 0);
+                if (src == a && c <= 1.15 && w.Length > 1 && (main == "de-DE" ? DE : EN).Contains(r)) haeufig[r] = c;
                 if (cap && char.IsLower(r[0])) c += 0.2;
                 if (r == best) continue;
                 if (c < bc) { second = bc; bc = c; best = r; } else if (c < second) second = c;
             }
         }
         if (best == null) return null;
+        if (!cap && w.Length >= 3 && w.Length <= 4 && b != null && haeufig.Count == 1 && !string.Equals(best, w, StringComparison.CurrentCultureIgnoreCase) && haeufig.First().Value - bc < 0.35) return haeufig.First().Key;
         bool caseOnly = string.Equals(best, w, StringComparison.CurrentCultureIgnoreCase);
         if (b == null && !(sentence && caseOnly)) return null;                   // in der anderen Sprache richtig
         double max = w.Length <= 3 ? 0.75 : w.Length <= 6 ? 1.25 : 1.35;
@@ -264,12 +277,18 @@ class Engine
 
     static readonly HashSet<string> Cats = Set("TYPOS GRAMMAR PUNCTUATION CASING CONFUSED_WORDS COMPOUNDING MISC HILFESTELLUNG_KOMMASETZUNG");
     const string Pron = "ich|du|er|sie|es|wir|ihr|man";
-    static readonly Regex Dass = new Regex(@"\b(glaube|glaubst|glaubt|glauben|denke|denkst|denkt|denken|dachte|hoffe|hofft|hoffen|meine|meint|meinte|finde|weiß|weißt|wissen|wusste|sage|sagt|sagte|gesagt|gemeint|gehört|gemerkt|gedacht|geschrieben|schade|sicher|froh),? das (?=(" + Pron + @")\b)", RegexOptions.IgnoreCase);
+    static readonly Regex Dass = new Regex(@"\b(glaube|glaubst|glaubt|glauben|denke|denkst|denkt|denken|dachte|hoffe|hofft|hoffen|meine|meint|meinte|finde|weiß|weißt|wissen|wusste|sage|sagt|sagte|gesagt|gemeint|gehört|gemerkt|gedacht|geschrieben|schade|sicher|froh)((?: (?:mal|ja|auch|doch|eigentlich|halt|einfach|nur|schon))*),? das (?=(" + Pron + @")\b)", RegexOptions.IgnoreCase);
     static readonly Regex Dass3 = new Regex(@"\b((?:glaube|denke|hoffe|meine|finde|weiß|dachte|wusste) ich|(?:glaubst|denkst|meinst|findest|weißt) du),? das (?=(" + Pron + @")\b)", RegexOptions.IgnoreCase);
-    static readonly Regex Ganze = new Regex(@"\b([Dd])as ganze(?=[.,!?]|$| (?:auch|hier|jetzt|so|wird|ist|war|hat|kann|soll|sollte|funktioniert|klappt|geht|gleich|mal|noch|dann|schon|nicht|[a-zäöüß]{3,}en)\b)");
+    static readonly Regex Ganze = new Regex(@"\b([Dd])as ganze(?=[.,!?]|$| (?:auch|hier|jetzt|so|wird|ist|war|hat|kann|soll|sollte|funktioniert|klappt|geht|gleich|mal|noch|dann|schon|nicht|gut (?:funktioniert|klappt|läuft|geht|ist|war|aussieht)|[a-zäöüß]{3,}en)\b)");
     static readonly Regex Im = new Regex(@"\bihm (?=(?:chat|internet|auto|moment|büro|zug|text|fenster|browser|bett|urlaub|garten|sommer|winter|herbst|frühling|kino|supermarkt|kalender|ordner|dokument)\b)", RegexOptions.IgnoreCase);
     static readonly Regex Versch = new Regex(@"\b([Vv])erschieden (?=\p{Lu}\p{L}+(?:en|n|er|e|s)\b)");
-    static readonly Regex Dass2 = new Regex(@"\b(glaube|glaubst|glaubt|denke|denkst|denkt|dachte|hoffe|hoff|hofft|weiß|weißt|wusste|gesagt|gemeint|gehört|gemerkt|gedacht),? das (?=(das|die|der|mein|meine|dein|deine|dieser|diese|dieses|wenn)\b)", RegexOptions.IgnoreCase);
+    static readonly Regex Dass2 = new Regex(@"\b(glaube|glaubst|glaubt|denke|denkst|denkt|dachte|hoffe|hoff|hofft|weiß|weißt|wusste|gesagt|gemeint|gehört|gemerkt|gedacht)((?: (?:mal|ja|auch|doch|eigentlich|halt|einfach|nur|schon))*),? das (?=(das|die|der|mein|meine|dein|deine|dieser|diese|dieses|wenn)\b)", RegexOptions.IgnoreCase);
+    // "ich meine eigentlich das das ..." -> dass das; auch dreifaches das
+    static readonly Regex Dass5 = new Regex(@"\b(ich (?:will|möchte|wollte)),? das (?=(?:du|wir|ihr|er|es) )", RegexOptions.IgnoreCase);
+    static readonly Regex Dass4 = new Regex(@"\b(ich (?:meine|meinte|finde|sage|will|wollte|möchte)|(?:meine|meinte|finde|sage) ich)((?: (?:mal|ja|auch|doch|eigentlich|halt|einfach|nur|schon))*),? das (?=das\b)", RegexOptions.IgnoreCase);
+    static readonly Regex Aber = new Regex(@"^((?:[^\s,;:]+ ){2,}(?!(?:ist|war|bin|sind|hat|habe|haben|hast|wird|werde|werden|kann|muss|soll|will|darf|mag|wenn|falls|weil|da|dann|nun|jetzt|oder|und|als|dass|ob|wie|was|wo|sondern) )[^\s,;:.!?]+) aber (?=(?:ich|du|er|wir|ihr|man|es|sie) \p{Ll}+|(?:der|die|das|mein|meine|dein|deine) \p{L}+ (?:ist|sind|war|waren|hat|haben|wird|werden|kann|geht|fehlt|muss)\b)", RegexOptions.IgnoreCase);
+    static readonly Regex Paar = new Regex(@"\b((?:nach|mit|von|bei|seit|aus|vor|zu) ein paar \p{L}+(?:er|e|el))(?= |[.,!?]|$)", RegexOptions.IgnoreCase);
+    static readonly Regex Haelfte = new Regex(@"\b(es )werden ((?:\p{Ll}+ )?die Hälfte)\b");
     static readonly Regex Neben = new Regex(@"^(\s*(?:Wenn|Falls|Sobald|Obwohl|Nachdem|Bevor|Weil|Solange)\s+(?:\S+\s+){2,}?\S*[^\s,])\s+((?:wird|werde|werden|ist|bin|sind|hat|habe|haben|kann|können|muss|müssen|soll|sollte|will|gehe|geht|komme|kommt|mache|macht|würde|gibt|könnte|darf)\s+(?:" + Pron + @"|das|der|die|den|dem|ein|eine|mein|meine|sein|seine)\b)", RegexOptions.IgnoreCase);
 
     // Korrigiert einen Satz. applied: angewendete Regeln (fuer Rueckgaengig)
@@ -287,7 +306,11 @@ class Engine
                 if (!IsOff("EIGENE_GANZE")) s = Note(Ganze.Replace(s, "$1as Ganze"), s, "EIGENE_GANZE", applied);
                 if (!IsOff("EIGENE_IM")) s = Note(Im.Replace(s, "im "), s, "EIGENE_IM", applied);
                 if (!IsOff("EIGENE_VERSCHIEDENE")) s = Note(Versch.Replace(s, "$1erschiedene "), s, "EIGENE_VERSCHIEDENE", applied);
-                if (!IsOff("EIGENE_DASS")) s = Note(Dass3.Replace(Dass2.Replace(Dass.Replace(s, "$1, dass "), "$1, dass "), "$1, dass "), s, "EIGENE_DASS", applied);
+                if (!IsOff("EIGENE_PAAR")) s = Note(Paar.Replace(s, "$1n"), s, "EIGENE_PAAR", applied);
+                if (!IsOff("EIGENE_HAELFTE")) s = Note(Haelfte.Replace(s, "$1wird $2"), s, "EIGENE_HAELFTE", applied);
+                if (!IsOff("EIGENE_NAMEN")) s = Note(Regex.Replace(s, @"(?<![\p{L}\p{N}._/\\-])claude(?![\p{L}\p{N}_/\\-]|\.\p{L})", "Claude"), s, "EIGENE_NAMEN", applied);
+                if (!IsOff("EIGENE_ABER")) s = Note(Aber.Replace(s, "$1, aber "), s, "EIGENE_ABER", applied);
+                if (!IsOff("EIGENE_DASS")) s = Note(Dass5.Replace(Dass4.Replace(Dass3.Replace(Dass2.Replace(Dass.Replace(s, "$1$2, dass "), "$1$2, dass "), "$1, dass "), "$1$2, dass "), "$1, dass "), s, "EIGENE_DASS", applied);
                 if (!IsOff("EIGENE_KOMMA") && !s.Contains(",")) s = Note(Neben.Replace(s, "$1, $2"), s, "EIGENE_KOMMA", applied);
             }
             int left = budget - (int)sw.ElapsedMilliseconds; if (left < 30) return s;
@@ -319,6 +342,9 @@ class Engine
     }
     // Durchgeschriebener Text (ab 8 Woertern, ohne Satzende dazwischen): Modell trennt ihn in Saetze.
     // Eigene Zeichen bleiben, Woerter werden nie veraendert. Erkennt es nur einen Satz, bleibt alles wie es ist.
+    static readonly Regex Verb = new Regex("^(ist|sind|war|waren|wird|werden|wurde|wurden|hat|haben|kann|können|muss|müssen|soll|sollen|geht|gehen|fehlt|fehlen)$");
+    static readonly Regex Ausruf = new Regex("^(ja|nein|ok|okay|danke|hallo|hey|hi|sorry|super|nee|doch|perfekt)$", RegexOptions.IgnoreCase);
+    static readonly Regex KommaVor = new Regex("^(ich|du|er|es|wir|dann|aber|sondern|denn|weil|dass|ob|obwohl|bevor|nachdem|damit)$");
     string Punctuate(string t, List<string> applied)
     {
         if (IsOff("EIGENE_SATZZEICHEN") || Regex.IsMatch(t, @"  |[.!?;:]($|\s)|(^|\s)[@#/]\p{L}|https?:|www\.")) return t;
@@ -328,15 +354,21 @@ class Engine
         using (var q = rq.GetRequestStream()) q.Write(body, 0, body.Length);
         using (var a = rq.GetResponse()) using (var sr = new StreamReader(a.GetResponseStream(), Encoding.UTF8)) ans = sr.ReadToEnd();
         var l = ans.Split('\n'); if (l.Length != w.Length) return t;
-        var saetze = new List<string>(); var cur = new List<string>();
+        var saetze = new List<string>(); var cur = new List<string>(); bool de = Lang(t) == "de-DE"; var komma = new List<string>(); bool kommaNeu = false;
         for (int i = 0; i < w.Length; i++)
         {
-            var p = l[i].Split('\t'); string z = p[0]; bool own = w[i].EndsWith(","), end = i == w.Length - 1 || ((z == "." || z == "?") && !own);
+            var p = l[i].Split('\t'); string z = p[0]; bool own = w[i].EndsWith(","), last = i == w.Length - 1, end = last || ((z == "." || z == "?") && !own);
+            string nx = last ? "" : w[i + 1], nn = i + 2 < w.Length ? w[i + 2] : "";
+            // "... zuverlässig Zeichen werden ...": Hauptwort mit Verb dahinter beginnt einen neuen Satz; zwischen beiden steht nie ein Zeichen
+            if (de && !own && !last && z == "," && cur.Count >= 2 && char.IsUpper(nx[0]) && Verb.IsMatch(nn) && !Regex.IsMatch(cur[0], "^(wenn|falls|weil|da|als|ob|obwohl|sobald|nachdem|bevor|während|seit)$", RegexOptions.IgnoreCase)) { z = "."; end = true; }
+            else if (de && !own && !last && cur.Count == 0 && !Ausruf.IsMatch(w[i])) { z = ""; end = false; }           // kein Satz aus einem einzigen Wort
+            bool sicher = de && !own && z == "," && (KommaVor.IsMatch(nx) && !Regex.IsMatch(w[i], "^(aber|und|oder|denn|sondern|dass|das|weil|wenn|ob|als|wie|was|wo|dann|da|so)$", RegexOptions.IgnoreCase) || (i == 0 && Ausruf.IsMatch(w[i]))); if (sicher) kommaNeu = true; komma.Add(sicher ? w[i] + "," : w[i]);
             if (!end) { cur.Add(own || z != "," ? w[i] : w[i] + ","); continue; }
             cur.Add(w[i]); string x = string.Join(" ", cur); cur.Clear();
             bool frage = z == "?" && (QDe.IsMatch(x) || QEn.IsMatch(x) || x.Count(c => c == ' ') < 3 || Regex.IsMatch(x, @"\b(hast|kannst|willst|bist|gehst|kommst|machst|möchtest|weißt) du\b|\b(do|are|can|will|would|could) you\b", RegexOptions.IgnoreCase));
             saetze.Add(x + (frage ? "?" : "."));
         }
+        if (saetze.Count < 2 && kommaNeu) { applied.Add("EIGENE_SATZZEICHEN"); return string.Join(" ", komma); }
         if (saetze.Count < 2 || saetze.Average(x => x.Split(' ').Length) < 3) return t;  // ein Satz oder Aufzaehlung
         for (int i = 1; i < saetze.Count; i++) saetze[i] = char.ToUpper(saetze[i][0]) + saetze[i].Substring(1);
         applied.Add("EIGENE_SATZZEICHEN"); return string.Join(" ", saetze);
@@ -346,11 +378,12 @@ class Engine
     readonly HashSet<string> done = new HashSet<string>();
     public string FixParagraph(string t, bool atStart, int budget, List<string> applied)
     {
-        if (Left(t)) return t;
+        if (Left(t)) return t; if (!IsOff("EIGENE_WAR") && Lang(t) == "de-DE") t = Note(Regex.Replace(t, @"(?<=\p{L} )(?:wr|wa)(?= (?:ein|eine|einen|nur|nicht|das|der|die|so|sehr|gut)\b)", "war"), t, "EIGENE_WAR", applied);
+        if (!IsOff("EIGENE_LEERZEICHEN")) t = Note(Regex.Replace(t, @"(?<=[\p{L}\p{N},.!?]) {2,}(?=\p{L})", " "), t, "EIGENE_LEERZEICHEN", applied);
         var sw = Stopwatch.StartNew(); var parts = App.Split(t); var o = new StringBuilder();
         if (parts.Count > 0) try
             {   // nur der letzte Teil kann ohne Satzende sein
-                string z = parts[parts.Count - 1], c = z.TrimEnd(' '), n = Punctuate(c, applied);
+                string z = parts[parts.Count - 1], c = z.TrimEnd(' '), n = parts.Count > 1 || atStart ? Punctuate(c, applied) : c;   // Bruchstueck: keine Satzzeichen raten
                 if (n != c) { parts.RemoveAt(parts.Count - 1); parts.AddRange(App.Split(n + z.Substring(c.Length))); }
             }
             catch { }
@@ -394,7 +427,7 @@ class App : Form
 
     public App(string d, bool t)
     {
-        dir = d; test = t; eng = new Engine(d); LoadExclude();
+        dir = d; test = t; diag = File.Exists(Path.Combine(d, "Diagnose an.txt")); eng = new Engine(d); LoadExclude();
         ShowInTaskbar = false; FormBorderStyle = FormBorderStyle.None; Opacity = 0; WindowState = FormWindowState.Minimized;
         var h = Handle;
         var menu = new ContextMenuStrip();
@@ -457,9 +490,33 @@ class App : Form
         LoadExclude(); lastPid = 0;
     }
 
+    // In Tipppausen schon einmal pruefen: bei Enter liegt das Ergebnis dann meist bereit, und der Pruefdienst bleibt wach
+    class Vorab { public string Text, Res; public bool St; public List<string> Ru = new List<string>(); public Task T; }
+    volatile Vorab vorab;
+    void Vorpruefen()
+    {
+        if (enabled && eng.Ready && !voll && gemerkt != null && gemerktFokus == seenFocus && geholt != gen && !holding && !sending && fieldGen == gen && fieldOk && buf.Length > 0 && lastKey.ElapsedMilliseconds >= 250)
+        {
+            int gg = gen; geholt = gg; string b = buf.ToString(), alt0 = gemerkt;
+            Task.Run(() =>
+            {
+                if (!Safe(gg)) return; bool mitte; string z = Zeile(out mitte); bool ok = Passt(z, b, alt0); Diag("Text davor aufnehmen=" + ok + " mitte=" + mitte + " gelesen=" + (z == null ? -1 : z.Length));
+                BeginInvoke((Action)delegate { if (gg != gen) return; if (holding || sending || buf.ToString() != b) { geholt = -1; return; } if (ok) Aufnehmen(z); });
+            });
+            return;
+        }
+        if (!enabled || !eng.Ready || holding || sending || fieldGen != gen || !fieldOk || buf.Length < 8 || lastKey.ElapsedMilliseconds < 250) return;
+        var alt = vorab; if (alt != null && !alt.T.IsCompleted) return;
+        string t = buf.ToString(); if (alt != null && alt.Text == t && alt.St == atStart) return;
+        if (Regex.Matches(t, @"\p{L}+").Count < 2) return;
+        int g = gen; var v = new Vorab { Text = t, St = atStart };
+        v.T = new Task(() => { try { if (!Safe(g)) return; var uhr = Stopwatch.StartNew(); string x = eng.FixParagraph(t, v.St, 6000, v.Ru); if (uhr.ElapsedMilliseconds < 5500) v.Res = x; Diag("vorab geprueft laenge=" + t.Length + " " + uhr.ElapsedMilliseconds + "ms"); } catch { } });
+        vorab = v; v.T.Start();
+    }
     void Tick(object s, EventArgs e)
     {
-        if (holding && hold.ElapsedMilliseconds > 1800) Release();               // Enter nie haengen lassen
+        if (holding && hold.ElapsedMilliseconds > 3300) Release();               // Enter nie haengen lassen
+        Vorpruefen();
         if (wantUndo && !sending && lastKey.ElapsedMilliseconds > 30 && !ctrl && !alt && !ralt) { wantUndo = false; if (undo.Count > 0) DoUndo(); else if (enterOld != null) UndoEnter(); }
         if (++ticks % 250 == 0)
         {
@@ -469,7 +526,40 @@ class App : Form
         }
     }
 
-    void Reset(bool start) { buf.Clear(); undo.Clear(); gen++; dead = '\0'; atStart = start; }
+    void Reset(bool start) { buf.Clear(); undo.Clear(); gen++; dead = '\0'; atStart = start; voll = false; if (start) gemerkt = null; }
+    // Nach Klick oder Pfeiltaste ist der Puffer leer. Damit bei Enter nicht nur der Rest geprueft wird, kommt der selbst getippte
+    // Text davor aus dem Feld zurueck: nur wenn der Cursor am Ende steht und er zum gemerkten passt (nichts Eingefuegtes oder Diktiertes).
+    bool voll; string gemerkt; IntPtr gemerktFokus; int geholt = -1;
+    void Merken() { if (voll && buf.Length > 0) { gemerkt = buf.ToString(); gemerktFokus = seenFocus; } }
+    static volatile string lesung = "";
+    // Chats: Enter schickt ab, egal wo der Cursor steht. Nur dort darf er vor der Korrektur ans Ende springen
+    static readonly HashSet<string> chats = new HashSet<string>("claude WhatsApp WhatsApp.Root Discord slack Telegram Signal ms-teams Teams ChatGPT".Split(' '), StringComparer.OrdinalIgnoreCase);
+    static string Zeile(out bool mitte) { string g; int d; return Zeile(out mitte, out g, out d); }
+    // Steht der Cursor mitten in der Zeile: mitte, dazu die ganze Zeile und die Zahl der Zeichen dahinter
+    static string Zeile(out bool mitte, out string ganze, out int danach)
+    {
+        mitte = false; ganze = null; danach = 0;
+        try
+        {
+            var el = AutomationElement.FocusedElement; object vp, tp; if (el == null || el.Current.ControlType != ControlType.Edit || !el.TryGetCurrentPattern(ValuePattern.Pattern, out vp) || !el.TryGetCurrentPattern(TextPattern.Pattern, out tp)) return null;
+            string v = (((ValuePattern)vp).Current.Value ?? "").Replace('\u00A0', ' '); if (v.EndsWith("\n")) return null; v = v.Substring(v.LastIndexOfAny(new[] { '\r', '\n' }) + 1);
+            if (v == "" || v.Length > 3000 || v.Any(c => char.IsSurrogate(c) || c == '\uFFFC' || c == '\u200B' || c == '\u200D' || c == '\uFEFF')) return null;
+            var sel = ((TextPattern)tp).GetSelection(); if (sel.Length != 1 || sel[0].GetText(1) != "") return null;
+            var r = sel[0].Clone(); r.MoveEndpointByUnit(TextPatternRangeEndpoint.Start, TextUnit.Character, -v.Length - 2);
+            string x = r.GetText(v.Length + 20).Replace('\u00A0', ' '); lesung = "gelesen " + x.Length + " von " + v.Length + ", Umbruch am Ende=" + x.EndsWith("\n") + ", an Stelle " + x.IndexOf(v, StringComparison.Ordinal);
+            if (x.TrimEnd('\r', '\n').EndsWith(v, StringComparison.Ordinal)) return v; mitte = true; int p = v.Length - 1; while (p > 0 && !x.EndsWith(v.Substring(0, p), StringComparison.Ordinal)) p--;
+            var n = sel[0].Clone(); n.MoveEndpointByUnit(TextPatternRangeEndpoint.End, TextUnit.Character, v.Length - p); if (n.GetText(v.Length).Replace('\u00A0', ' ') == v.Substring(p)) { ganze = v; danach = v.Length - p; }
+            lesung += " danach=" + danach; return null;   // nach einem Klick zaehlt der Browser einen Umbruch mit
+        }
+        catch { return null; }
+    }
+    static bool Passt(string zeile, string getippt, string alt)
+    {
+        if (zeile == null || alt == null || !zeile.EndsWith(getippt, StringComparison.Ordinal)) return false; string v = zeile.Substring(0, zeile.Length - getippt.Length); if (v == "") return false;
+        int m = Math.Min(v.Length, alt.Length), a = 0, b = 0; while (a < m && v[a] == alt[a]) a++; while (b < m - a && v[v.Length - 1 - b] == alt[alt.Length - 1 - b]) b++;
+        return a + b >= 0.7 * Math.Max(v.Length, alt.Length);
+    }
+    void Aufnehmen(string zeile) { buf.Clear(); buf.Append(zeile); undo.Clear(); atStart = true; voll = true; gemerkt = null; }
 
     bool Excluded(IntPtr fg)
     {
@@ -486,19 +576,46 @@ class App : Form
         int st; return Native.SHQueryUserNotificationState(out st) == 0 && st == 3;  // Vollbildspiel
     }
 
+    // Diagnose: nur wenn "Diagnose an.txt" im Programmordner liegt. Schreibt Zeiten und Gruende, nie getippten Text.
+    readonly object diagLock = new object(); bool diag;
+    void Diag(string was) { if (!diag) return; try { lock (diagLock) File.AppendAllText(Path.Combine(dir, "Diagnose.txt"), DateTime.Now.ToString("HH:mm:ss.fff") + " " + lastExe + " " + was + Environment.NewLine, Encoding.UTF8); } catch { } }
+    // Geheime Felder: echte Passwortfelder und Eingabefelder, die nur so heissen (z. B. bei "Passwort anzeigen")
+    static readonly Regex Geheim = new Regex(@"passw|passphrase|passcode|kennwort|kennwörter|geheimzahl|zugangscode|sicherheitscode|einmalcode|api[-_ ]?key|secret|(?<![a-z])(pwd|pin|tan|otp|cvc|cvv)(?![a-z])", RegexOptions.IgnoreCase);
+    [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder sb, int n);
+    internal static bool Secret(AutomationElement el)
+    {
+        if (el == null) return false; var c = el.Current; if (c.IsPassword) return true;
+        if (c.ControlType != ControlType.Edit) return false;                     // Dokumente duerfen "Passwort" im Titel haben
+        foreach (var x in new[] { c.Name, c.AutomationId, c.HelpText }) if (!string.IsNullOrEmpty(x) && x.Length <= 80 && Geheim.IsMatch(x)) return true;
+        return false;
+    }
+    static bool SecretWindow(IntPtr h)
+    {   // klassische Windows-Felder, auch wenn die Abfrage oben nicht antwortet
+        var sb = new StringBuilder(100); GetClassName(h, sb, 100); return sb.ToString().IndexOf("edit", StringComparison.OrdinalIgnoreCase) >= 0 && (GetWindowLong(h, -16) & 0x20) != 0;
+    }
+    // Direkt vor jeder Pruefung noch einmal fragen, damit kein Passwort beim Pruefdienst landet
+    bool Safe(int g)
+    {
+        if (g != gen || SecretWindow(seenFocus)) { Diag("abgelehnt gen=" + (g == gen)); if (g == gen) Lock(g); return false; }
+        bool geheim = false; var t = Task.Run(() => { try { geheim = Secret(AutomationElement.FocusedElement); } catch { } });
+        if (!t.Wait(500)) { Diag("Sicherheitsabfrage dauert zu lange"); return false; } if (geheim) Lock(g); return !geheim && g == gen && !(fieldGen == g && !fieldOk);
+    }
+    void Lock(int g) { BeginInvoke((Action)delegate { if (g != gen) return; fieldOk = false; fieldGen = g; undo.Clear(); if (buf.Length > 0) { buf.Clear(); buf.Append(' '); } }); }
+
     // Passwortfeld? Adressleiste? Steht vor dem Cursor schon ein Satzanfang?
     void ProbeField(int g, string typed, int versuch = 0)
     {
         Task.Run(() =>
         {
-            if (versuch > 0) Thread.Sleep(250 * versuch); bool ok = true; string davor = null;
+            Thread.Sleep(versuch > 0 ? 250 * versuch : 40); bool ok = !SecretWindow(FocusNow()); string davor = null; int wert = -1; string art = "keins"; var uhr = Stopwatch.StartNew();
             try
             {
                 var el = AutomationElement.FocusedElement;
                 if (el != null)
                 {
-                    var c = el.Current; string cn = c.ClassName ?? "", id = c.AutomationId ?? "";
-                    if (c.IsPassword || cn.Contains("Omnibox") || id == "urlbar-input") ok = false;
+                    var c = el.Current; string cn = c.ClassName ?? "", id = c.AutomationId ?? ""; art = c.ControlType.ProgrammaticName + "/" + c.FrameworkId;
+                    if (Secret(el) || cn.Contains("Omnibox") || id == "urlbar-input") ok = false;
                     object tp;
                     if (ok && el.TryGetCurrentPattern(TextPattern.Pattern, out tp))
                     {
@@ -507,15 +624,21 @@ class App : Form
                         {
                             var r = sel[0].Clone(); r.MoveEndpointByRange(TextPatternRangeEndpoint.End, sel[0], TextPatternRangeEndpoint.Start);
                             r.MoveEndpointByUnit(TextPatternRangeEndpoint.Start, TextUnit.Character, -300);
+                            // Browser lesen sonst ueber den Feldanfang hinaus in die Seite davor
+                            var feld = ((TextPattern)tp).DocumentRange; if (r.CompareEndpoints(TextPatternRangeEndpoint.Start, feld, TextPatternRangeEndpoint.Start) < 0) r.MoveEndpointByRange(TextPatternRangeEndpoint.Start, feld, TextPatternRangeEndpoint.Start);
                             davor = r.GetText(400).Replace("\uFFFC", "").Replace("\u200B", "").Replace("\uFEFF", "");
+                            object vp; if (c.ControlType == ControlType.Edit && el.TryGetCurrentPattern(ValuePattern.Pattern, out vp)) { wert = (((ValuePattern)vp).Current.Value ?? "").Length; if (wert > 0 && wert < davor.Length) davor = davor.Substring(davor.Length - wert); }
+                            art += " vor=" + davor.Length + " wert=" + wert;
                         }
                     }
                 }
             }
-            catch { }
-            BeginInvoke((Action)delegate { if (g != gen) return; fieldOk = ok; fieldGen = g; if (davor == null) { if (versuch < 4 && ok) ProbeField(g, typed, versuch + 1); return; }   // Browser schaltet die Textabfrage erst nach der ersten Anfrage ein
+            catch (Exception e) { art += " Fehler " + e.GetType().Name; }
+            Diag("Feldabfrage " + versuch + ": " + art + " ok=" + ok + " text=" + (davor != null) + " " + uhr.ElapsedMilliseconds + "ms");
+            BeginInvoke((Action)delegate { if (g != gen) return; if (fieldGen == g && !fieldOk) return; if (!ok) { Lock(g); return; } if (davor != null || versuch >= 2) { fieldOk = true; fieldGen = g; } if (davor == null) { if (versuch < 4 && ok) ProbeField(g, typed, versuch + 1); return; }   // Browser schaltet die Textabfrage erst nach der ersten Anfrage ein
                 // inzwischen Getipptes abziehen, uebrig bleibt der Text vor dem Satz
                 string t = davor, b = buf.ToString(); for (int k = Math.Min(b.Length, t.Length); k > 0; k--) if (t.EndsWith(b.Substring(0, k))) { t = t.Substring(0, t.Length - k); break; }
+                if ((t == "" || t.EndsWith("\n") || t.EndsWith("\r")) && (gemerkt == null || wert >= 0 && wert <= davor.Length + 1)) { voll = true; gemerkt = null; }
                 t = t.TrimEnd(' ', '\u00A0'); atStart = atStart || t == "" || ".!?\n\r".IndexOf(t[t.Length - 1]) >= 0; });
         });
     }
@@ -551,7 +674,10 @@ class App : Form
             case 0x14: case 0x90: case 0x91: return false;
         }
         if (!down) return false;
-        if (injected && !replay) { Reset(false); return false; }                 // Diktat, Einfuegehilfen
+        // Diktierprogramme schlucken das Loslassen von Strg oder Win: haengende Merker loesen
+        if (win && Native.GetAsyncKeyState(0x5B) >= 0 && Native.GetAsyncKeyState(0x5C) >= 0) win = false;
+        if (ctrl && Native.GetAsyncKeyState(0x11) >= 0) ctrl = false; if (alt && Native.GetAsyncKeyState(0xA4) >= 0) alt = false; if (ralt && Native.GetAsyncKeyState(0xA5) >= 0) ralt = false;
+        if (injected && !replay) { Diag("fremde Taste"); Reset(false); gemerkt = null; return false; }                 // Diktat, Einfuegehilfen
         if (ctrl && (alt || ralt) && !win && vk == 'K') { BeginInvoke((Action)Toggle); return true; }
         if (ctrl && (alt || ralt) && !win && vk == 'Z') { if (undo.Count > 0 || enterOld != null) wantUndo = true; return true; }
         enterOld = null;
@@ -560,32 +686,55 @@ class App : Form
         var fg = Native.GetForegroundWindow(); uint pid, tid = Native.GetWindowThreadProcessId(fg, out pid);
         var gi = new Native.GUITHREADINFO(); gi.cb = Marshal.SizeOf(gi); Native.GetGUIThreadInfo(tid, ref gi);
         var focus = gi.focus != IntPtr.Zero ? gi.focus : fg;
-        if (focus != seenFocus || clicks != seenClicks) { seenFocus = focus; seenClicks = clicks; Reset(false); }
-        if (Excluded(fg)) { buf.Clear(); return false; }
+        if (focus != seenFocus || clicks != seenClicks) { Diag("Feldwechsel fokus=" + (focus != seenFocus) + " klick=" + (clicks != seenClicks) + " eigenesFenster=" + (gi.focus != IntPtr.Zero)); Merken(); seenFocus = focus; seenClicks = clicks; Reset(false); }
+        if (Excluded(fg)) { Diag("ausgenommen"); buf.Clear(); return false; }
 
         bool altgr = ralt || (ctrl && alt);
-        if (win || ((ctrl || alt) && !altgr)) { Reset(false); return false; }
-        if (vk == 0x08) { if (dead != '\0') dead = '\0'; else if (buf.Length > 0) { buf.Length--; if (buf.Length == 0) Reset(atStart); } else Reset(false); return false; }
+        if (win || ((ctrl || alt) && !altgr)) { Merken(); Reset(false); if (vk == 'V') gemerkt = null; return false; }
+        if (vk == 0x08) { if (dead != '\0') dead = '\0'; else if (buf.Length > 0) { buf.Length--; if (buf.Length == 0) { var m = voll ? null : gemerkt; Reset(atStart); gemerkt = m; } } else Reset(false); return false; }
         if (vk == 0x0D)
         {
-            if (buf.Length == 0 || fieldGen != gen || !fieldOk) { Reset(true); return false; }
+            Diag("Enter feld=" + (fieldGen == gen) + " ok=" + fieldOk + " leer=" + (buf.Length == 0));
+            bool ganz = voll, davor = !voll && gemerkt != null && gemerktFokus == seenFocus; string alt0 = gemerkt;
+            if (fieldGen == gen && !fieldOk || !davor && (buf.Length == 0 || fieldGen != gen)) { Reset(true); return false; }
             int p = 0; string sen = buf.ToString();
-            if (Regex.Matches(sen, @"\p{L}+").Count < 2) { Reset(true); return false; }
+            if (!davor && Regex.Matches(sen, @"\p{L}+").Count < 2) { Reset(true); return false; }
             holding = true; enterShift = shift; hold.Restart(); int g = gen; bool st = atStart;
             Task.Run(() =>
             {
-                string r = sen; var ru = new List<string>(); Thread.Sleep(15); try { r = eng.FixParagraph(sen, st, 1500, ru); } catch { }
-                BeginInvoke((Action)delegate { if (!holding || g != gen) return; bool neuer = r != sen && ClickFree(); if (neuer) Replace(p, sen, r, null, ru); Release(); if (neuer) { enterOld = sen; enterNew = r; } });
+                string r = sen; var ru = new List<string>(); Thread.Sleep(davor ? 60 : 15); bool fertig = false, geholtJetzt = false; int rechts = 0;
+                try
+                {
+                    if (Safe(g))
+                    {
+                        if (!ganz)
+                        {   // Cursor mitten im Text: nur das Bruchstueck ist bekannt, also nichts daran aendern
+                            bool mitte; string ganze; int danach; string z = Zeile(out mitte, out ganze, out danach); if (davor && Passt(z, sen, alt0)) { sen = r = z; st = true; geholtJetzt = true; }
+                            else if (davor && ganze != null && !enterShift && (test || chats.Contains(lastExe)))
+                            {
+                                int p1 = ganze.Length - danach - sen.Length;
+                                if (p1 >= 0 && ganze.Substring(p1, sen.Length) == sen && Passt(ganze.Remove(p1, sen.Length), "", alt0)) { sen = r = ganze; st = true; geholtJetzt = true; mitte = false; rechts = danach; }
+                            }
+                            Diag("Enter: Text davor geholt=" + geholtJetzt + " mitte=" + mitte + " " + lesung); if (mitte || sen == "") throw new OperationCanceledException();
+                        }
+                        var v = vorab; if (v != null && v.Text == sen && v.St == st && v.T.Wait(2400) && v.Res != null) { r = v.Res; ru = v.Ru; fertig = true; }
+                        int rest = 2700 - (int)hold.ElapsedMilliseconds; if (!fertig && rest > 100) r = eng.FixParagraph(sen, st, rest, ru);
+                    }
+                }
+                catch { } Diag("Absatz geprueft vorab=" + fertig + " laenge=" + sen.Length + " geaendert=" + (r != sen) + " " + hold.ElapsedMilliseconds + "ms");
+                BeginInvoke((Action)delegate { if (!holding || g != gen) return; if (geholtJetzt) Aufnehmen(sen); bool neuer = r != sen && ClickFree();
+                    if (neuer && rechts > 0) { var l = new List<Native.INPUT>(); for (int i = 0; i < rechts; i++) { l.Add(Native.Key(0x27, 0x4D, 1, Native.OWN)); l.Add(Native.Key(0x27, 0x4D, 3, Native.OWN)); } SendGuarded(l); } if (neuer) Replace(p, sen, r, null, ru); Release(); if (neuer) { enterOld = sen; enterNew = r; } });
             });
             return true;
         }
-        if (vk == 0x1B || vk == 0x09 || (vk >= 0x21 && vk <= 0x28) || vk == 0x2D || vk == 0x2E) { Reset(false); return false; }
+        if (vk == 0x1B || vk == 0x09 || (vk >= 0x21 && vk <= 0x28) || vk == 0x2D || vk == 0x2E) { Merken(); Reset(false); if (vk == 0x2D) gemerkt = null; return false; }
         if (vk >= 0x70 && vk <= 0x87) return false;
 
         string ch = Translate(vk, k.scan, tid, altgr); if (ch == null) return false;
+        if (fieldGen == gen && !fieldOk && buf.Length > 0) { buf.Clear(); buf.Append(' '); return false; }   // geheimes Feld: nichts merken
         if (buf.Length == 0) { fieldGen = -1; ProbeField(gen, ch); }
         buf.Append(ch); if (buf.Length > 4000) Reset(false);
-        if (ch == " ") OnSpace();
+        if (ch == " ") { Diag("Leertaste start=" + atStart); OnSpace(); }
         return false;
     }
 
@@ -640,7 +789,7 @@ class App : Form
         if (word == "" || (ws == 0 && !atStart && fieldGen == g && char.IsLower(word[0]) && word.Length < 4)) return; // evtl. Rest eines Wortes
         Task.Run(() =>
         {
-            string r = null;
+            string r = null; if (!Safe(g)) return;
             var pm = Regex.Match(t.Substring(cs), @"(?:^|\s)(\p{L}+) (\p{L}+)$");
             if (pm.Success) try
                 {
@@ -658,8 +807,8 @@ class App : Form
         int p = SentenceStart(t, true); string sen = t.Substring(p); if (Regex.Matches(sen, @"\p{L}+").Count < 2) return;
         Task.Run(() =>
         {
-            for (int i = 0; i < 20 && fieldGen != g && gen == g; i++) Thread.Sleep(25);
-            bool st = p > 0 || atStart; var ru = new List<string>(); string r = sen; try { r = eng.FixSentence(sen, st, 2500, ru); } catch { }
+            for (int i = 0; i < 20 && fieldGen != g && gen == g; i++) Thread.Sleep(25); if (!Safe(g)) return;
+            bool st = p > 0 || atStart; var ru = new List<string>(); string r = sen; var uhr = Stopwatch.StartNew(); try { r = eng.FixSentence(sen, st, 2500, ru); } catch { } Diag("Satz geprueft laenge=" + sen.Length + " geaendert=" + (r != sen) + " " + uhr.ElapsedMilliseconds + "ms");
             if (r == sen) return;
             BeginInvoke((Action)delegate
             {
@@ -678,9 +827,10 @@ class App : Form
         if (g != gen || holding || !enabled) return;
         if (fieldGen != g || sending || lastKey.ElapsedMilliseconds < 14 || ctrl || alt || ralt || win)
         {   // Feld noch nicht geprueft oder Taste gehalten: kurz warten
-            if (tries > 200) return; var tm = new System.Windows.Forms.Timer { Interval = 15 };
+            if (tries > 200) { Diag("aufgegeben feld=" + (fieldGen == g) + " senden=" + sending + " tasten=" + (ctrl || alt || ralt || win)); return; } var tm = new System.Windows.Forms.Timer { Interval = 15 };
             tm.Tick += delegate { tm.Dispose(); TryApply(g, pos, old, neu, word, rules, tries + 1); }; tm.Start(); return;
         }
+        Diag("Korrektur bereit ok=" + fieldOk + " frei=" + ClickFree() + " passt=" + (pos + old.Length <= buf.Length && buf.ToString(pos, old.Length) == old));
         if (!fieldOk || !ClickFree() || pos + old.Length > buf.Length || buf.ToString(pos, old.Length) != old) return;
         Replace(pos, old, neu, word, rules);
     }
@@ -696,15 +846,36 @@ class App : Form
         for (int i = 0; i < back; i++) { l.Add(Native.Key(8, 0x0E, 0, Native.OWN)); l.Add(Native.Key(8, 0x0E, 2, Native.OWN)); }
         foreach (char ch in res.Substring(c)) { l.Add(Native.Key(0, ch, 4, Native.OWN)); l.Add(Native.Key(0, ch, 6, Native.OWN)); }
         if (shift) l.Add(Native.Key(0xA0, 0x2A, 0, Native.OWN));
-        buf.Clear(); buf.Append(res); SendGuarded(l);
+        buf.Clear(); buf.Append(res); SendGuarded(l); Diag("gesendet, geloescht " + back + " getippt " + (res.Length - c)); Kontrolle();
         if (word != null || rules != null) { undo.Add(new Undo { Pos = pos, Old = old, New = neu, Word = word, Rules = rules }); if (undo.Count > 20) undo.RemoveAt(0); }
+    }
+    // Nur mit Diagnose: steht nach der Korrektur wirklich alles da? Schreibt nur Laengen, nie Text
+    void Kontrolle()
+    {
+        if (!diag) return; int g = gen; var tm = new System.Windows.Forms.Timer { Interval = 700 };
+        tm.Tick += delegate
+        {
+            tm.Dispose(); if (g != gen) { Diag("Kontrolle entfaellt, Feld neu"); return; } string soll = buf.ToString();
+            Task.Run(() =>
+            {
+                try
+                {
+                    var tp = (TextPattern)AutomationElement.FocusedElement.GetCurrentPattern(TextPattern.Pattern); var sel = tp.GetSelection()[0]; var r = sel.Clone();
+                    r.MoveEndpointByRange(TextPatternRangeEndpoint.End, sel, TextPatternRangeEndpoint.Start); r.MoveEndpointByUnit(TextPatternRangeEndpoint.Start, TextUnit.Character, -300);
+                    Func<string, string> glatt = x => Regex.Replace(x, @"[\s\u00A0\u200B\uFEFF\uFFFC]+", ""); string a = glatt(r.GetText(400)), b = glatt(soll); int k = Math.Min(a.Length, b.Length), i = 0;
+                    while (i < k && a[a.Length - 1 - i] == b[b.Length - 1 - i]) i++;
+                    Diag("Kontrolle gleich=" + i + " von " + k + " feld=" + a.Length + " soll=" + b.Length);
+                }
+                catch (Exception e) { Diag("Kontrolle Fehler " + e.GetType().Name); }
+            });
+        }; tm.Start();
     }
     void DoUndo()
     {
         if (undo.Count == 0 || clicks != seenClicks || FocusNow() != seenFocus) return; var u = undo[undo.Count - 1]; undo.RemoveAt(undo.Count - 1);
         if (u.Pos + u.New.Length > buf.Length || buf.ToString(u.Pos, u.New.Length) != u.New) return;
         Replace(u.Pos, u.New, u.Old, null, null);
-        if (u.Word != null) eng.LearnWord(u.Word); else if (u.Rules != null) { eng.Leave(u.Old); foreach (var r in u.Rules) if (!r.StartsWith("EIGENE_")) eng.DisableRule(r); }
+        vorab = null; if (u.Word != null) eng.LearnWord(u.Word); else if (u.Rules != null) { eng.Leave(u.Old); foreach (var r in u.Rules) if (!r.StartsWith("EIGENE_")) eng.DisableRule(r); }
     }
     // Absatzkorrektur nach Enter zuruecknehmen: nur wenn der Text nachweislich noch vor dem Cursor steht (nicht im abgeschickten Chat)
     void UndoEnter()
@@ -723,7 +894,7 @@ class App : Form
             if (da) BeginInvoke((Action)delegate
             {
                 if (g != gen || buf.Length > 0 || sending || FocusNow() != foc || clicks != seenClicks) return;
-                eng.Leave(old); var l = new List<Native.INPUT> { Native.Key(8, 0x0E, 0, Native.OWN), Native.Key(8, 0x0E, 2, Native.OWN) }; SendGuarded(l);
+                eng.Leave(old); vorab = null; var l = new List<Native.INPUT> { Native.Key(8, 0x0E, 0, Native.OWN), Native.Key(8, 0x0E, 2, Native.OWN) }; SendGuarded(l);
                 fieldGen = gen; fieldOk = true; buf.Append(neu); Replace(0, neu, old, null, null);
             });
         });
@@ -751,7 +922,7 @@ class App : Form
             l = queued.GetRange(0, n); queued.RemoveRange(0, n);
         }
         else { sending = false; lastKey.Restart(); return; }
-        Task.Run(() => { try { Native.Send(l); } finally { BeginInvoke((Action)Pump); } });
+        Task.Run(() => { try { var uhr = Stopwatch.StartNew(); int rest = Native.Send(l); Diag("Tasten " + l.Count + " in " + uhr.ElapsedMilliseconds + "ms, nicht angenommen " + rest); } finally { BeginInvoke((Action)Pump); } });
     }
 
     // ------------------------------------------------------------ Start und Tests
@@ -788,12 +959,22 @@ class App : Form
     }
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder sb, int n);
     static string Title(IntPtr h) { var sb = new StringBuilder(4000); GetWindowText(h, sb, 4000); return sb.ToString(); }
+    [StructLayout(LayoutKind.Sequential)] struct Eck { public int L, T, R, B; }
+    [StructLayout(LayoutKind.Sequential)] struct Punkt { public int X, Y; }
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out Eck r);
+    [DllImport("user32.dll")] static extern bool GetCursorPos(out Punkt p);
+    [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] static extern void mouse_event(uint f, int x, int y, uint d, IntPtr e);
+    static void Klick(IntPtr h)
+    {   // echter Klick ins leere Ende des Testfelds, Mauszeiger danach zurueck
+        Eck r; Punkt p; GetWindowRect(h, out r); GetCursorPos(out p); SetCursorPos(r.L + (r.R - r.L) * 8 / 10, r.T + (r.B - r.T) * 55 / 100); mouse_event(2, 0, 0, 0, IntPtr.Zero); mouse_event(4, 0, 0, 0, IntPtr.Zero); Thread.Sleep(60); SetCursorPos(p.X, p.Y);
+    }
     static void BrowserTest(App app, string fin, string fout, string page)
     {   // tippt in ein eigenes Edge-Fenster; die Testseite meldet ihren Inhalt im Fenstertitel. Bricht bei Fokusverlust sofort ab.
         new Thread(() =>
         {
             var o = new StringBuilder(); var rnd = new Random(11); while (!app.IsReady) Thread.Sleep(100);
-            var q = page.Split('|'); Process.Start(q[0], "--app=\"" + q[1] + "\" --user-data-dir=\"" + q[2] + "\" --no-first-run --window-size=800,400");
+            var q = page.Split('|'); Process.Start(q[0], "--app=\"" + q[1] + "\" --user-data-dir=\"" + q[2] + "\" --guest --no-first-run --window-size=800,460");
             IntPtr h = IntPtr.Zero; for (int i = 0; i < 100 && h == IntPtr.Zero; i++) { Thread.Sleep(100); foreach (var p in Process.GetProcessesByName("msedge")) { try { if (p.MainWindowTitle.StartsWith("AKT|")) h = p.MainWindowHandle; } catch { } } }
             if (h != IntPtr.Zero) { uint p0, me = GetCurrentThreadId(), ft = Native.GetWindowThreadProcessId(Native.GetForegroundWindow(), out p0); AttachThreadInput(me, ft, true); SetForegroundWindow(h); AttachThreadInput(me, ft, false); }
             Thread.Sleep(5000); int ck = app.clicks; bool stop = h == IntPtr.Zero; Func<bool> ok = () => Native.GetForegroundWindow() == h && app.clicks == ck;
@@ -802,10 +983,10 @@ class App : Form
             {
                 var p = line.Split(new[] { "=>" }, StringSplitOptions.None); string txt = p[0].Trim(' '), want = p[1].Trim(); bool un = txt.EndsWith("<undo>"); txt = txt.Replace("<undo>", ""); bool chat = txt.StartsWith("CHAT:"); if (chat) txt = txt.Substring(5);
                 if (!ok()) { stop = true; break; } Vk((ushort)(chat ? 0x77 : 0x78), false); Thread.Sleep(200); app.Invoke((Action)delegate { app.Reset(false); });
-                foreach (char c in txt) { if (!ok()) { stop = true; break; } if (c == '¶') Vk(0x0D, false); else Press(c); Thread.Sleep(rnd.Next(12, 70)); }
+                foreach (char c in txt) { if (!ok()) { stop = true; break; } if (c == '¶') Vk(0x0D, false); else if (c == '§') { Thread.Sleep(400); if (!ok()) { stop = true; break; } Klick(h); Thread.Sleep(400); ck = app.clicks; } else if (c == '←') { for (int i = 0; i < 4; i++) { Vk(0x25, false); Thread.Sleep(40); } Vk(0x23, false); Thread.Sleep(150); } else if (c == '↑') { Vk(0x24, false); Thread.Sleep(150); } else Press(c); Thread.Sleep(rnd.Next(12, 70)); }
                 if (stop) break; Thread.Sleep(1500); if (!ok()) { stop = true; break; } Vk(0x0D, false);
                 string got = null, prev; Thread.Sleep(1200); if (un && ok()) { Combo(); Thread.Sleep(1200); } do { prev = got; Thread.Sleep(300); got = Title(h); } while (got != prev);
-                got = Regex.Replace(got.Substring(Math.Min(4, got.Length)), "¶+", "¶").Trim(); if (got.EndsWith("¶")) got = got.TrimEnd('¶');
+                got = Regex.Replace(got.Substring(Math.Min(4, got.Length)), "¶+", "¶").Trim(); got = Regex.Replace(got, @" - \[[^\]]*\]$", "").Trim(); if (got.EndsWith("¶")) got = got.TrimEnd('¶');
                 o.AppendLine((got == want ? "OK   " : "FALSCH ") + txt + "\r\n    -> " + got + (got == want ? "" : "\r\n  soll: " + want));
             }
             if (stop) o.AppendLine("ABGEBROCHEN: Fokus gewechselt oder geklickt");
